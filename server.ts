@@ -142,6 +142,7 @@ function buildGlobalStatsFromLeaderboard(leaderboard: ReturnType<typeof store.ge
           code: leader.code,
           name: leader.name,
           wins: leader.wins,
+          winRate: leader.winRate,
         }
       : null,
   };
@@ -546,7 +547,7 @@ function createCrossCountryBotMatch(human: PlayerSession): LiveMatch {
     },
     p2: {
       playerId: `BOT-${crypto.randomBytes(3).toString('hex')}`,
-      name: `Computer ${botNum}`,
+      name: `Opponent ${botNum}`,
       countryCode: botCountry,
       taps: 0,
       lastTapAt: 0,
@@ -663,7 +664,7 @@ function tryMatchmake(requester: PlayerSession, roomCode: string | null): void {
     countryCode: requester.countryCode,
     message: roomCode
       ? `Waiting in room ${roomCode} for an opponent from another country...`
-      : `Searching for a live opponent outside ${getCountryName(requester.countryCode)} (computer opponent joins if none available)...`,
+      : `Searching for an opponent outside ${getCountryName(requester.countryCode)}...`,
   });
 
   scheduleStatsBroadcast();

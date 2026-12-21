@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Crown } from 'lucide-react';
-import type { LeaderboardEntry } from '../../shared/game';
+import { compareLeaderboardByWinRate, type LeaderboardEntry } from '../../shared/game';
 import { FlagSvg } from './FlagSvg';
 
-type SortKey = 'wins' | 'winRate' | 'totalTaps';
+type SortKey = 'winRate' | 'wins' | 'totalTaps';
 
 interface LeaderboardSectionProps {
   entries: LeaderboardEntry[];
@@ -14,29 +14,27 @@ export function LeaderboardSection({
   entries,
   userCountryCode,
 }: LeaderboardSectionProps) {
-  const [sortBy, setSortBy] = useState<SortKey>('wins');
+  const [sortBy, setSortBy] = useState<SortKey>('winRate');
 
   const sortedEntries = useMemo(() => {
     const copy = [...entries];
     copy.sort((a, b) => {
       if (sortBy === 'winRate') {
-        if (b.winRate !== a.winRate) return b.winRate - a.winRate;
-      } else if (sortBy === 'totalTaps') {
-        if (b.totalTaps !== a.totalTaps) return b.totalTaps - a.totalTaps;
+        return compareLeaderboardByWinRate(a, b);
       }
-      if (b.wins !== a.wins) return b.wins - a.wins;
-      if (b.totalTaps !== a.totalTaps) return b.totalTaps - a.totalTaps;
-      return a.name.localeCompare(b.name);
+      if (sortBy === 'totalTaps') {
+        if (b.totalTaps !== a.totalTaps) return b.totalTaps - a.totalTaps;
+      } else if (sortBy === 'wins') {
+        if (b.wins !== a.wins) return b.wins - a.wins;
+      }
+      return compareLeaderboardByWinRate(a, b);
     });
     return copy.map((entry, idx) => ({ ...entry, displayRank: idx + 1 }));
   }, [entries, sortBy]);
 
   const topCountry = useMemo(() => {
-    const withWins = [...entries].sort((a, b) => {
-      if (b.wins !== a.wins) return b.wins - a.wins;
-      return b.totalTaps - a.totalTaps;
-    });
-    return withWins.find((e) => e.wins > 0) ?? null;
+    const byAverage = [...entries].sort(compareLeaderboardByWinRate);
+    return byAverage.find((e) => e.wins > 0) ?? null;
   }, [entries]);
 
   return (
@@ -47,7 +45,7 @@ export function LeaderboardSection({
             Country Leaderboard
           </h2>
           <p className="mt-1 text-sm text-[#475569]">
-            Live global standings
+            Ranked by win rate so every country competes fairly
           </p>
         </div>
 
@@ -59,8 +57,8 @@ export function LeaderboardSection({
         >
           {(
             [
-              { key: 'wins', label: 'Wins' },
               { key: 'winRate', label: 'Win Rate' },
+              { key: 'wins', label: 'Wins' },
               { key: 'totalTaps', label: 'Taps' },
             ] as const
           ).map((tab) => (
@@ -95,12 +93,14 @@ export function LeaderboardSection({
           </div>
           <div className="flex items-center gap-6 font-mono tabular-nums text-sm">
             <div>
-              <span className="block text-[11px] font-sans text-[#64748B]">Wins</span>
-              <span className="font-semibold text-[#0F172A]">{topCountry.wins}</span>
+              <span className="block text-[11px] font-sans text-[#64748B]">Win Rate</span>
+              <span className="font-semibold text-[#047857]">{topCountry.winRate.toFixed(1)}%</span>
             </div>
             <div>
-              <span className="block text-[11px] font-sans text-[#64748B]">Win Rate</span>
-              <span className="font-semibold text-[#0F172A]">{topCountry.winRate.toFixed(1)}%</span>
+              <span className="block text-[11px] font-sans text-[#64748B]">Record</span>
+              <span className="font-semibold text-[#0F172A]">
+                {topCountry.wins}W–{topCountry.losses}L
+              </span>
             </div>
             <div>
               <span className="block text-[11px] font-sans text-[#64748B]">Total Taps</span>
@@ -160,13 +160,17 @@ export function LeaderboardSection({
                         )}
                       </div>
                     </td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A]">
+                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
                       {row.wins}
                     </td>
                     <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[#475569]">
                       {row.losses}
                     </td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[#334155]">
+                    <td
+                      className={`py-3.5 px-3 text-right font-mono tabular-nums ${
+                        sortBy === 'winRate' ? 'font-semibold text-[#0F172A]' : 'text-[#334155]'
+                      }`}
+                    >
                       {row.matches > 0 ? `${row.winRate.toFixed(1)}%` : '—'}
                     </td>
                     <td className="py-3.5 pl-3 pr-5 text-right font-mono tabular-nums text-[#334155]">

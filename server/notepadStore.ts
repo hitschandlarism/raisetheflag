@@ -4,6 +4,7 @@ import path from 'node:path';
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getDatabase, type Database } from 'firebase-admin/database';
 import {
+  compareLeaderboardByWinRate,
   getCountryName,
   sanitizeCountryCode,
   sanitizePlayerName,
@@ -24,9 +25,9 @@ const LEADERBOARD_FILE = 'raise-the-flag-leaderboard.txt';
 const MATCHES_FILE = 'raise-the-flag-matches.txt';
 
 const LEADERBOARD_HEADER = [
-  'RAISE THE FLAG - LIVE COUNTRY LEADERBOARD',
-  'Format: RANK | CODE | COUNTRY | WINS | LOSSES | MATCHES | TOTAL_TAPS',
-  '================================================================================',
+  'RAISE THE FLAG - LIVE COUNTRY LEADERBOARD (RANKED BY WIN RATE)',
+  'Format: RANK | CODE | COUNTRY | WINS | LOSSES | MATCHES | TOTAL_TAPS | WIN_RATE',
+  '==========================================================================================',
 ].join('\n');
 
 const MATCHES_HEADER = [
@@ -90,7 +91,8 @@ function formatLeaderboardRow(entry: {
   const losses = String(entry.losses).padStart(6, ' ');
   const matches = String(entry.matches).padStart(7, ' ');
   const taps = String(entry.totalTaps).padStart(10, ' ');
-  return `${rank} | ${code} | ${name} | ${wins} | ${losses} | ${matches} | ${taps}`;
+  const winRate = entry.matches > 0 ? `${((entry.wins / entry.matches) * 100).toFixed(1)}%` : '0.0%';
+  return `${rank} | ${code} | ${name} | ${wins} | ${losses} | ${matches} | ${taps} | ${winRate.padStart(8, ' ')}`;
 }
 
 export class NotepadStore {
@@ -397,13 +399,7 @@ export class NotepadStore {
       });
     }
 
-    entries.sort((a, b) => {
-      if (b.wins !== a.wins) return b.wins - a.wins;
-      if (b.winRate !== a.winRate) return b.winRate - a.winRate;
-      if (b.totalTaps !== a.totalTaps) return b.totalTaps - a.totalTaps;
-      if (b.onlinePlayers !== a.onlinePlayers) return b.onlinePlayers - a.onlinePlayers;
-      return a.name.localeCompare(b.name);
-    });
+    entries.sort(compareLeaderboardByWinRate);
 
     for (let i = 0; i < entries.length; i += 1) {
       entries[i].rank = i + 1;
@@ -417,8 +413,8 @@ export class NotepadStore {
     const lines = [
       LEADERBOARD_HEADER,
       `Updated: ${this.lastUpdatedIso} | Total Recorded Matches: ${this.totalMatches}`,
-      'RANK | CODE | COUNTRY                  |  WINS | LOSSES | MATCHES | TOTAL_TAPS',
-      '--------------------------------------------------------------------------------',
+      'RANK | CODE | COUNTRY                  |  WINS | LOSSES | MATCHES | TOTAL_TAPS | WIN_RATE',
+      '------------------------------------------------------------------------------------------',
     ];
 
     if (sorted.length === 0) {

@@ -432,12 +432,8 @@ function GameApp() {
 
   const bannerText = useMemo(() => {
     if (activeMatch) {
-      const oppTag = activeMatch.opponent.isBot ? ' (Computer)' : '';
-      if (activeMatch.phase === 'countdown') {
-        return `${activeMatch.you.countryName} vs ${activeMatch.opponent.countryName}${oppTag}`;
-      }
-      if (activeMatch.phase === 'racing') {
-        return `${activeMatch.you.countryName} vs ${activeMatch.opponent.countryName}${oppTag}`;
+      if (activeMatch.phase === 'countdown' || activeMatch.phase === 'racing') {
+        return `${activeMatch.you.countryName} vs ${activeMatch.opponent.countryName}`;
       }
       return null;
     }
@@ -627,7 +623,7 @@ function GameApp() {
                   <FlagSvg code={stats.topCountry.code} className="w-6 h-4 rounded-[2px]" title={stats.topCountry.name} />
                   <span>{stats.topCountry.name}</span>
                   <span className="font-mono tabular-nums text-sm font-medium text-[#64748B]">
-                    ({stats.topCountry.wins} wins)
+                    ({stats.topCountry.winRate.toFixed(1)}% · {stats.topCountry.wins} wins)
                   </span>
                 </>
               ) : (

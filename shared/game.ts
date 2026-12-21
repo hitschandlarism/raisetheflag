@@ -134,7 +134,28 @@ export interface GlobalStats {
     code: string;
     name: string;
     wins: number;
+    winRate: number;
   } | null;
+}
+
+export function compareLeaderboardByWinRate(
+  a: Pick<LeaderboardEntry, 'wins' | 'matches' | 'totalTaps' | 'onlinePlayers' | 'name'>,
+  b: Pick<LeaderboardEntry, 'wins' | 'matches' | 'totalTaps' | 'onlinePlayers' | 'name'>,
+): number {
+  const aPlayed = a.matches > 0;
+  const bPlayed = b.matches > 0;
+  if (aPlayed !== bPlayed) return aPlayed ? -1 : 1;
+
+  if (aPlayed && bPlayed) {
+    const aRate = a.wins / a.matches;
+    const bRate = b.wins / b.matches;
+    if (bRate !== aRate) return bRate - aRate;
+  }
+
+  if (b.wins !== a.wins) return b.wins - a.wins;
+  if (b.totalTaps !== a.totalTaps) return b.totalTaps - a.totalTaps;
+  if (b.onlinePlayers !== a.onlinePlayers) return b.onlinePlayers - a.onlinePlayers;
+  return a.name.localeCompare(b.name);
 }
 
 export interface MatchPlayerSnapshot {

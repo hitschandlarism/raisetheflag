@@ -74,7 +74,7 @@ function PoleLane({
       <div className="w-full max-w-[220px] mb-1.5 sm:mb-2 px-1 text-center">
         <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-[#475569]">
           <span className="truncate max-w-[120px]">
-            {side === 'you' ? 'You' : player.isBot ? 'Computer' : 'Opponent'}
+            {side === 'you' ? 'You' : 'Opponent'}
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums text-[#0F172A] font-semibold">
