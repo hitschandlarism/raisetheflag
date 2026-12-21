@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getDatabase, type Database } from 'firebase-admin/database';
 import {
   getCountryName,
   sanitizeCountryCode,
@@ -32,6 +34,36 @@ const MATCHES_HEADER = [
   'Format: TIMESTAMP | MATCH_ID | P1_CODE | P1_NAME | P1_TAPS | P2_CODE | P2_NAME | P2_TAPS | WINNER_CODE | DURATION_MS',
   '================================================================================',
 ].join('\n');
+
+function getFirebaseCredential() {
+  const serializedAccount = process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (!serializedAccount) return applicationDefault();
+
+  let account: unknown;
+  try {
+    account = JSON.parse(serializedAccount);
+  } catch (error) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT must contain valid JSON', { cause: error });
+  }
+  if (!account || typeof account !== 'object') {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT must contain a service-account object');
+  }
+
+  const fields = account as Record<string, unknown>;
+  if (
+    typeof fields.project_id !== 'string' ||
+    typeof fields.client_email !== 'string' ||
+    typeof fields.private_key !== 'string'
+  ) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT is missing required service-account fields');
+  }
+
+  return cert({
+    projectId: fields.project_id,
+    clientEmail: fields.client_email,
+    privateKey: fields.private_key.replace(/\\n/g, '\n'),
+  });
+}
 
 function resolveSafeDataFile(baseDir: string, filename: string): string {
   const resolvedBase = path.resolve(baseDir);
@@ -71,12 +103,64 @@ export class NotepadStore {
   private writeTimer: NodeJS.Timeout | null = null;
   private writeChain: Promise<void> = Promise.resolve();
   private lastUpdatedIso = new Date().toISOString();
+  private firebaseDatabase: Database | null = null;
 
   constructor(customDataDir?: string) {
     this.baseDir = path.resolve(customDataDir || process.env.DATA_DIR || path.join(process.cwd(), 'data'));
     this.leaderboardPath = resolveSafeDataFile(this.baseDir, LEADERBOARD_FILE);
     this.matchesPath = resolveSafeDataFile(this.baseDir, MATCHES_FILE);
     this.initSync();
+  }
+
+  public async initialize(): Promise<void> {
+    const databaseUrl = process.env.FIREBASE_DATABASE_URL;
+    if (!databaseUrl) return;
+
+    const projectId = process.env.FIREBASE_PROJECT_ID;
+    const app =
+      getApps().find((candidate) => candidate.name === 'raise-the-flag') ??
+      initializeApp(
+        {
+          credential: getFirebaseCredential(),
+          databaseURL: databaseUrl,
+          ...(projectId ? { projectId } : {}),
+        },
+        'raise-the-flag',
+      );
+    this.firebaseDatabase = getDatabase(app);
+
+    const [countriesSnapshot, recentSnapshot] = await Promise.all([
+      this.firebaseDatabase.ref('raiseTheFlag/countries').get(),
+      this.firebaseDatabase
+        .ref('raiseTheFlag/matches')
+        .orderByChild('timestamp')
+        .limitToLast(MAX_RECENT_MATCHES)
+        .get(),
+    ]);
+
+    this.stats.clear();
+    const countries = countriesSnapshot.val() as Record<string, CountryAggregate> | null;
+    for (const [code, aggregate] of Object.entries(countries ?? {})) {
+      const cleanCode = sanitizeCountryCode(code);
+      if (!cleanCode || !aggregate || typeof aggregate !== 'object') continue;
+      this.stats.set(cleanCode, {
+        code: cleanCode,
+        wins: Math.max(0, Number(aggregate.wins) || 0),
+        losses: Math.max(0, Number(aggregate.losses) || 0),
+        matches: Math.max(0, Number(aggregate.matches) || 0),
+        totalTaps: Math.max(0, Number(aggregate.totalTaps) || 0),
+      });
+    }
+
+    this.totalMatches = Math.floor(
+      [...this.stats.values()].reduce((total, aggregate) => total + aggregate.matches, 0) / 2,
+    );
+    this.recentMatches = Object.values(
+      (recentSnapshot.val() as Record<string, MatchRecord> | null) ?? {},
+    ).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    if (this.recentMatches.length > 0) {
+      this.lastUpdatedIso = this.recentMatches[0].timestamp;
+    }
   }
 
   private initSync(): void {
@@ -227,7 +311,26 @@ export class NotepadStore {
     ].join(' | ');
 
     // Queue append safely to prevent interleaved writes under high load.
+    const p1Aggregate = this.stats.get(record.p1Code);
+    const p2Aggregate = this.stats.get(record.p2Code);
+    const p1Snapshot = p1Aggregate ? { ...p1Aggregate } : null;
+    const p2Snapshot = p2Aggregate ? { ...p2Aggregate } : null;
     this.writeChain = this.writeChain
+      .then(async () => {
+        if (!this.firebaseDatabase) return;
+        if (!p1Snapshot || !p2Snapshot) {
+          throw new Error('Match country aggregates are missing');
+        }
+        const matchRef = this.firebaseDatabase.ref(`raiseTheFlag/matches/${record.id}`);
+        const existing = await matchRef.get();
+        if (existing.exists()) return;
+
+        await this.firebaseDatabase.ref('raiseTheFlag').update({
+          [`matches/${record.id}`]: record,
+          [`countries/${record.p1Code}`]: p1Snapshot,
+          [`countries/${record.p2Code}`]: p2Snapshot,
+        });
+      })
       .then(() => fsp.appendFile(this.matchesPath, `${matchLine}\n`, 'utf8'))
       .catch((err) => {
         console.error('[NotepadStore] Failed to append match log:', err);
@@ -335,6 +438,44 @@ export class NotepadStore {
     sizeBytes: number;
     updatedAt: string;
   }> {
+    if (kind === 'leaderboard' && this.firebaseDatabase) {
+      const content = this.buildLeaderboardText();
+      return {
+        filename: LEADERBOARD_FILE,
+        content,
+        sizeBytes: Buffer.byteLength(content, 'utf8'),
+        updatedAt: this.lastUpdatedIso,
+      };
+    }
+
+    if (kind === 'matches' && this.firebaseDatabase) {
+      const snapshot = await this.firebaseDatabase.ref('raiseTheFlag/matches').get();
+      const matches = Object.values(
+        (snapshot.val() as Record<string, MatchRecord> | null) ?? {},
+      ).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+      const lines = matches.map((record) =>
+        [
+          record.timestamp,
+          record.id,
+          record.p1Code,
+          sanitizePlayerName(record.p1Name),
+          String(record.p1Taps),
+          record.p2Code,
+          sanitizePlayerName(record.p2Name),
+          String(record.p2Taps),
+          record.winnerCode,
+          String(Math.round(record.durationMs)),
+        ].join(' | '),
+      );
+      const content = `${MATCHES_HEADER}\n${lines.join('\n')}${lines.length ? '\n' : ''}`;
+      return {
+        filename: MATCHES_FILE,
+        content,
+        sizeBytes: Buffer.byteLength(content, 'utf8'),
+        updatedAt: this.lastUpdatedIso,
+      };
+    }
+
     const targetPath = kind === 'leaderboard' ? this.leaderboardPath : this.matchesPath;
     const filename = kind === 'leaderboard' ? LEADERBOARD_FILE : MATCHES_FILE;
     await this.writeChain;

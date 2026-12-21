@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "raiseTheFlag": {
+      ".read": false,
+      ".write": false,
+      "matches": {
+        ".indexOn": ["timestamp"]
+      }
+    }
+  }
+}
