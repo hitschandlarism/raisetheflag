@@ -11,6 +11,7 @@ coverage/
 data/
 raise-the-flag-leaderboard.txt
 raise-the-flag-matches.txt
+raise-the-flag-visits.txt
 .downloadables-auth.json
 *.tmp
 *.key

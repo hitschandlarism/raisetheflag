@@ -137,6 +137,7 @@ function buildGlobalStatsFromLeaderboard(leaderboard: ReturnType<typeof store.ge
     inQueue: queue.length,
     activeMatches,
     totalMatchesRecorded: store.getTotalMatches(),
+    totalVisits: store.getTotalVisits(),
     topCountry: leader
       ? {
           code: leader.code,
@@ -747,6 +748,13 @@ async function startServer(): Promise<void> {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.post('/api/visit', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const totalVisits = store.recordVisit();
+    scheduleStatsBroadcast();
+    res.json({ totalVisits });
   });
 
   app.get('/api/state', (req, res) => {

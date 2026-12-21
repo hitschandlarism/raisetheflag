@@ -131,6 +131,7 @@ export interface GlobalStats {
   inQueue: number;
   activeMatches: number;
   totalMatchesRecorded: number;
+  totalVisits: number;
   topCountry: {
     code: string;
     name: string;

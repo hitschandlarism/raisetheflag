@@ -24,6 +24,7 @@ interface CountryAggregate {
 const MAX_RECENT_MATCHES = 80;
 const LEADERBOARD_FILE = 'raise-the-flag-leaderboard.txt';
 const MATCHES_FILE = 'raise-the-flag-matches.txt';
+const VISITS_FILE = 'raise-the-flag-visits.txt';
 
 const LEADERBOARD_HEADER = [
   'RAISE THE FLAG - LIVE COUNTRY LEADERBOARD (RANKED BY FAIR SCORE)',
@@ -101,10 +102,13 @@ export class NotepadStore {
   private readonly baseDir: string;
   private readonly leaderboardPath: string;
   private readonly matchesPath: string;
+  private readonly visitsPath: string;
   private readonly stats = new Map<string, CountryAggregate>();
   private recentMatches: MatchRecord[] = [];
   private totalMatches = 0;
+  private totalVisits = 0;
   private writeTimer: NodeJS.Timeout | null = null;
+  private visitsTimer: NodeJS.Timeout | null = null;
   private writeChain: Promise<void> = Promise.resolve();
   private lastUpdatedIso = new Date().toISOString();
   private firebaseDatabase: Database | null = null;
@@ -113,6 +117,7 @@ export class NotepadStore {
     this.baseDir = path.resolve(customDataDir || process.env.DATA_DIR || path.join(process.cwd(), 'data'));
     this.leaderboardPath = resolveSafeDataFile(this.baseDir, LEADERBOARD_FILE);
     this.matchesPath = resolveSafeDataFile(this.baseDir, MATCHES_FILE);
+    this.visitsPath = resolveSafeDataFile(this.baseDir, VISITS_FILE);
     this.initSync();
   }
 
@@ -133,14 +138,17 @@ export class NotepadStore {
       );
     this.firebaseDatabase = getDatabase(app);
 
-    const [countriesSnapshot, recentSnapshot] = await Promise.all([
+    const [countriesSnapshot, recentSnapshot, visitsSnapshot] = await Promise.all([
       this.firebaseDatabase.ref('raiseTheFlag/countries').get(),
       this.firebaseDatabase
         .ref('raiseTheFlag/matches')
         .orderByChild('timestamp')
         .limitToLast(MAX_RECENT_MATCHES)
         .get(),
+      this.firebaseDatabase.ref('raiseTheFlag/meta/totalVisits').get(),
     ]);
+
+    this.totalVisits = Math.max(0, Math.floor(Number(visitsSnapshot.val()) || 0));
 
     this.stats.clear();
     const countries = countriesSnapshot.val() as Record<string, CountryAggregate> | null;
@@ -182,6 +190,16 @@ export class NotepadStore {
     } else if (this.stats.size === 0) {
       const content = fs.readFileSync(this.leaderboardPath, 'utf8');
       this.parseLeaderboardFile(content);
+    }
+
+    if (!fs.existsSync(this.visitsPath)) {
+      fs.writeFileSync(this.visitsPath, '0\n', 'utf8');
+    } else {
+      const raw = fs.readFileSync(this.visitsPath, 'utf8').trim();
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        this.totalVisits = parsed;
+      }
     }
   }
 
@@ -360,20 +378,69 @@ export class NotepadStore {
     }, 250);
   }
 
+  public recordVisit(): number {
+    this.totalVisits += 1;
+    const countSnapshot = this.totalVisits;
+
+    if (this.firebaseDatabase) {
+      const db = this.firebaseDatabase;
+      this.writeChain = this.writeChain
+        .then(async () => {
+          await db.ref('raiseTheFlag/meta/totalVisits').transaction((current) => {
+            const numeric = Number(current);
+            return (Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0) + 1;
+          });
+        })
+        .catch((err) => {
+          console.error('[NotepadStore] Failed to persist visit count to Firebase:', err);
+        });
+    }
+
+    if (!this.visitsTimer) {
+      this.visitsTimer = setTimeout(() => {
+        this.visitsTimer = null;
+        const snapshot = `${this.totalVisits}\n`;
+        const tmpPath = `${this.visitsPath}.tmp`;
+        this.writeChain = this.writeChain
+          .then(async () => {
+            await fsp.writeFile(tmpPath, snapshot, 'utf8');
+            await fsp.rename(tmpPath, this.visitsPath);
+          })
+          .catch((err) => {
+            console.error('[NotepadStore] Failed to flush visit count:', err);
+          });
+      }, 300);
+    }
+
+    return countSnapshot;
+  }
+
   public async flushSync(): Promise<void> {
     if (this.writeTimer) {
       clearTimeout(this.writeTimer);
       this.writeTimer = null;
     }
+    if (this.visitsTimer) {
+      clearTimeout(this.visitsTimer);
+      this.visitsTimer = null;
+    }
     const snapshot = this.buildLeaderboardText();
     const tmpPath = `${this.leaderboardPath}.tmp`;
+    const visitsSnapshot = `${this.totalVisits}\n`;
+    const visitsTmpPath = `${this.visitsPath}.tmp`;
     await this.writeChain;
     await fsp.writeFile(tmpPath, snapshot, 'utf8');
     await fsp.rename(tmpPath, this.leaderboardPath);
+    await fsp.writeFile(visitsTmpPath, visitsSnapshot, 'utf8');
+    await fsp.rename(visitsTmpPath, this.visitsPath);
   }
 
   public getTotalMatches(): number {
     return this.totalMatches;
+  }
+
+  public getTotalVisits(): number {
+    return this.totalVisits;
   }
 
   public getRecentMatches(limit = 30): MatchRecord[] {

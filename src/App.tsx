@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
+import { UserRound, Volume2, VolumeX } from 'lucide-react';
 import {
   MAX_TARGET_TAPS,
   MIN_TARGET_TAPS,
@@ -40,6 +40,7 @@ function GameApp() {
   const soloStartRef = useRef<number | null>(null);
   const soloTimestampsRef = useRef<number[]>([]);
   const desiredQueueRef = useRef(false);
+  const visitRecordedRef = useRef(false);
 
   const [connState, setConnState] = useState<ConnectionState>('connecting');
   const [countryCode, setCountryCode] = useState<string>('US');
@@ -51,6 +52,7 @@ function GameApp() {
     inQueue: 0,
     activeMatches: 0,
     totalMatchesRecorded: 0,
+    totalVisits: 0,
     topCountry: null,
   });
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
@@ -227,6 +229,25 @@ function GameApp() {
       wsRef.current?.close();
     };
   }, [connectWs]);
+
+  // Increment persistent visit counter once per visit to the game page.
+  useEffect(() => {
+    if (visitRecordedRef.current) return;
+    visitRecordedRef.current = true;
+    fetch('/api/visit', { method: 'POST' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { totalVisits?: number } | null) => {
+        if (data && typeof data.totalVisits === 'number') {
+          setStats((prev) => ({
+            ...prev,
+            totalVisits: Math.max(prev.totalVisits, data.totalVisits as number),
+          }));
+        }
+      })
+      .catch(() => {
+        // Ignore transient network errors; live stats will sync over WebSocket.
+      });
+  }, []);
 
   // Countdown tick clock synced with server timestamp.
   useEffect(() => {
@@ -500,7 +521,18 @@ function GameApp() {
             </a>
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <div
+              className="h-8.5 px-2.5 rounded-lg border border-[#DCE2E8] bg-white text-[#0F172A] flex items-center gap-1.5 shrink-0"
+              title="Total visits"
+              aria-label={`Total visits: ${stats.totalVisits.toLocaleString()}`}
+            >
+              <UserRound className="w-4 h-4 text-[#475569] shrink-0" aria-hidden="true" />
+              <span className="font-mono tabular-nums text-xs sm:text-sm font-semibold">
+                {stats.totalVisits.toLocaleString()}
+              </span>
+            </div>
+
             <button
               type="button"
               onClick={handleToggleMute}
