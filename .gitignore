@@ -1,0 +1,20 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Runtime data & local auth state (never commit match logs, exports, or access key hashes)
+data/
+raise-the-flag-leaderboard.txt
+raise-the-flag-matches.txt
+.downloadables-auth.json
+*.tmp
+*.key
+*.pem
+*.p12
+*.pfx
+

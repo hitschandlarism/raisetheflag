@@ -1,0 +1,6 @@
+{
+  "name": "Raise the Flag",
+  "description": "Compete in real-time 1v1 cross-country flag-raising races and climb the live global country leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F4F6F8;
+    color: #0F172A;
+    scroll-behavior: smooth;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+}
+
+@keyframes flag-wave {
+  0%, 100% {
+    transform: perspective(360px) rotateY(0deg) skewY(0deg) scaleX(1);
+  }
+  35% {
+    transform: perspective(360px) rotateY(7deg) skewY(-1.4deg) scaleX(0.985);
+  }
+  70% {
+    transform: perspective(360px) rotateY(-5deg) skewY(1.1deg) scaleX(0.99);
+  }
+}
+
+@keyframes hoist-pulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.045) translateY(-2px);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes summit-burst {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.8);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+.flag-flutter {
+  transform-origin: left center;
+  animation: flag-wave 1.9s ease-in-out infinite;
+  will-change: transform;
+}
+
+.flag-flutter-fast {
+  transform-origin: left center;
+  animation: flag-wave 0.72s ease-in-out infinite;
+  will-change: transform;
+}
+
+.flag-tug {
+  animation: hoist-pulse 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.summit-ring {
+  animation: summit-burst 750ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flag-flutter,
+  .flag-flutter-fast,
+  .flag-tug,
+  .summit-ring {
+    animation: none;
+  }
+}
