@@ -4,7 +4,8 @@ import path from 'node:path';
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getDatabase, type Database } from 'firebase-admin/database';
 import {
-  compareLeaderboardByWinRate,
+  compareLeaderboardByRating,
+  computeWilsonRating,
   getCountryName,
   sanitizeCountryCode,
   sanitizePlayerName,
@@ -25,9 +26,9 @@ const LEADERBOARD_FILE = 'raise-the-flag-leaderboard.txt';
 const MATCHES_FILE = 'raise-the-flag-matches.txt';
 
 const LEADERBOARD_HEADER = [
-  'RAISE THE FLAG - LIVE COUNTRY LEADERBOARD (RANKED BY WIN RATE)',
-  'Format: RANK | CODE | COUNTRY | WINS | LOSSES | MATCHES | TOTAL_TAPS | WIN_RATE',
-  '==========================================================================================',
+  'RAISE THE FLAG - LIVE COUNTRY LEADERBOARD (RANKED BY FAIR SCORE)',
+  'Format: RANK | CODE | COUNTRY | WINS | LOSSES | MATCHES | TOTAL_TAPS | WIN_RATE | SCORE',
+  '==================================================================================================',
 ].join('\n');
 
 const MATCHES_HEADER = [
@@ -92,7 +93,8 @@ function formatLeaderboardRow(entry: {
   const matches = String(entry.matches).padStart(7, ' ');
   const taps = String(entry.totalTaps).padStart(10, ' ');
   const winRate = entry.matches > 0 ? `${((entry.wins / entry.matches) * 100).toFixed(1)}%` : '0.0%';
-  return `${rank} | ${code} | ${name} | ${wins} | ${losses} | ${matches} | ${taps} | ${winRate.padStart(8, ' ')}`;
+  const score = computeWilsonRating(entry.wins, entry.matches).toFixed(1).padStart(5, ' ');
+  return `${rank} | ${code} | ${name} | ${wins} | ${losses} | ${matches} | ${taps} | ${winRate.padStart(8, ' ')} | ${score}`;
 }
 
 export class NotepadStore {
@@ -386,6 +388,7 @@ export class NotepadStore {
       const agg = this.stats.get(code) ?? { code, wins: 0, losses: 0, matches: 0, totalTaps: 0 };
       const onlinePlayers = onlineCounts.get(code) ?? 0;
       const winRate = agg.matches > 0 ? Math.round((agg.wins / agg.matches) * 1000) / 10 : 0;
+      const rating = Math.round(computeWilsonRating(agg.wins, agg.matches) * 10) / 10;
       entries.push({
         code,
         name: getCountryName(code),
@@ -395,11 +398,12 @@ export class NotepadStore {
         totalTaps: agg.totalTaps,
         onlinePlayers,
         winRate,
+        rating,
         rank: 0,
       });
     }
 
-    entries.sort(compareLeaderboardByWinRate);
+    entries.sort(compareLeaderboardByRating);
 
     for (let i = 0; i < entries.length; i += 1) {
       entries[i].rank = i + 1;
@@ -413,8 +417,8 @@ export class NotepadStore {
     const lines = [
       LEADERBOARD_HEADER,
       `Updated: ${this.lastUpdatedIso} | Total Recorded Matches: ${this.totalMatches}`,
-      'RANK | CODE | COUNTRY                  |  WINS | LOSSES | MATCHES | TOTAL_TAPS | WIN_RATE',
-      '------------------------------------------------------------------------------------------',
+      'RANK | CODE | COUNTRY                  |  WINS | LOSSES | MATCHES | TOTAL_TAPS | WIN_RATE | SCORE',
+      '--------------------------------------------------------------------------------------------------',
     ];
 
     if (sorted.length === 0) {

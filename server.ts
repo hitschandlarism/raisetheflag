@@ -143,6 +143,7 @@ function buildGlobalStatsFromLeaderboard(leaderboard: ReturnType<typeof store.ge
           name: leader.name,
           wins: leader.wins,
           winRate: leader.winRate,
+          rating: leader.rating,
         }
       : null,
   };

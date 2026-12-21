@@ -109,6 +109,7 @@ export interface LeaderboardEntry {
   totalTaps: number;
   onlinePlayers: number;
   winRate: number;
+  rating: number;
   rank: number;
 }
 
@@ -135,10 +136,28 @@ export interface GlobalStats {
     name: string;
     wins: number;
     winRate: number;
+    rating: number;
   } | null;
 }
 
-export function compareLeaderboardByWinRate(
+const WILSON_Z_99 = 2.5758293035489004;
+
+/**
+ * Wilson score lower bound (99% confidence), scaled 0–100.
+ * Balances win rate against sample size automatically so lucky 1-win countries
+ * cannot stay #1 while high-skill smaller countries can still beat huge populations.
+ */
+export function computeWilsonRating(wins: number, matches: number): number {
+  if (matches <= 0 || wins <= 0) return 0;
+  const p = Math.min(1, wins / matches);
+  const z2 = WILSON_Z_99 * WILSON_Z_99;
+  const denom = 1 + z2 / matches;
+  const center = p + z2 / (2 * matches);
+  const margin = WILSON_Z_99 * Math.sqrt((p * (1 - p) + z2 / (4 * matches)) / matches);
+  return Math.max(0, Math.min(100, ((center - margin) / denom) * 100));
+}
+
+export function compareLeaderboardByRating(
   a: Pick<LeaderboardEntry, 'wins' | 'matches' | 'totalTaps' | 'onlinePlayers' | 'name'>,
   b: Pick<LeaderboardEntry, 'wins' | 'matches' | 'totalTaps' | 'onlinePlayers' | 'name'>,
 ): number {
@@ -147,6 +166,10 @@ export function compareLeaderboardByWinRate(
   if (aPlayed !== bPlayed) return aPlayed ? -1 : 1;
 
   if (aPlayed && bPlayed) {
+    const aRating = computeWilsonRating(a.wins, a.matches);
+    const bRating = computeWilsonRating(b.wins, b.matches);
+    if (bRating !== aRating) return bRating - aRating;
+
     const aRate = a.wins / a.matches;
     const bRate = b.wins / b.matches;
     if (bRate !== aRate) return bRate - aRate;

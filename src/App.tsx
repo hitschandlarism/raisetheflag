@@ -623,7 +623,7 @@ function GameApp() {
                   <FlagSvg code={stats.topCountry.code} className="w-6 h-4 rounded-[2px]" title={stats.topCountry.name} />
                   <span>{stats.topCountry.name}</span>
                   <span className="font-mono tabular-nums text-sm font-medium text-[#64748B]">
-                    ({stats.topCountry.winRate.toFixed(1)}% · {stats.topCountry.wins} wins)
+                    ({stats.topCountry.rating.toFixed(1)} score · {stats.topCountry.winRate.toFixed(1)}%)
                   </span>
                 </>
               ) : (

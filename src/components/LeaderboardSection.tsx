@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Crown } from 'lucide-react';
-import { compareLeaderboardByWinRate, type LeaderboardEntry } from '../../shared/game';
+import {
+  compareLeaderboardByRating,
+  computeWilsonRating,
+  type LeaderboardEntry,
+} from '../../shared/game';
 import { FlagSvg } from './FlagSvg';
 
-type SortKey = 'winRate' | 'wins' | 'totalTaps';
+type SortKey = 'rating' | 'winRate' | 'wins' | 'totalTaps';
 
 interface LeaderboardSectionProps {
   entries: LeaderboardEntry[];
@@ -14,27 +18,51 @@ export function LeaderboardSection({
   entries,
   userCountryCode,
 }: LeaderboardSectionProps) {
-  const [sortBy, setSortBy] = useState<SortKey>('winRate');
+  const [sortBy, setSortBy] = useState<SortKey>('rating');
 
   const sortedEntries = useMemo(() => {
     const copy = [...entries];
     copy.sort((a, b) => {
-      if (sortBy === 'winRate') {
-        return compareLeaderboardByWinRate(a, b);
+      if (sortBy === 'rating') {
+        return compareLeaderboardByRating(a, b);
       }
-      if (sortBy === 'totalTaps') {
+      if (sortBy === 'winRate') {
+        const aPlayed = a.matches > 0;
+        const bPlayed = b.matches > 0;
+        if (aPlayed !== bPlayed) return aPlayed ? -1 : 1;
+        if (aPlayed && bPlayed) {
+          const aRate = a.wins / a.matches;
+          const bRate = b.wins / b.matches;
+          if (bRate !== aRate) return bRate - aRate;
+        }
+      } else if (sortBy === 'totalTaps') {
         if (b.totalTaps !== a.totalTaps) return b.totalTaps - a.totalTaps;
       } else if (sortBy === 'wins') {
         if (b.wins !== a.wins) return b.wins - a.wins;
       }
-      return compareLeaderboardByWinRate(a, b);
+      return compareLeaderboardByRating(a, b);
     });
-    return copy.map((entry, idx) => ({ ...entry, displayRank: idx + 1 }));
+    return copy.map((entry, idx) => ({
+      ...entry,
+      displayRating:
+        typeof entry.rating === 'number'
+          ? entry.rating
+          : Math.round(computeWilsonRating(entry.wins, entry.matches) * 10) / 10,
+      displayRank: idx + 1,
+    }));
   }, [entries, sortBy]);
 
   const topCountry = useMemo(() => {
-    const byAverage = [...entries].sort(compareLeaderboardByWinRate);
-    return byAverage.find((e) => e.wins > 0) ?? null;
+    const byRating = [...entries].sort(compareLeaderboardByRating);
+    const leader = byRating.find((e) => e.wins > 0) ?? null;
+    if (!leader) return null;
+    return {
+      ...leader,
+      rating:
+        typeof leader.rating === 'number'
+          ? leader.rating
+          : Math.round(computeWilsonRating(leader.wins, leader.matches) * 10) / 10,
+    };
   }, [entries]);
 
   return (
@@ -45,7 +73,7 @@ export function LeaderboardSection({
             Country Leaderboard
           </h2>
           <p className="mt-1 text-sm text-[#475569]">
-            Ranked by win rate so every country competes fairly
+            Balanced score combining win rate and matches played
           </p>
         </div>
 
@@ -57,6 +85,7 @@ export function LeaderboardSection({
         >
           {(
             [
+              { key: 'rating', label: 'Score' },
               { key: 'winRate', label: 'Win Rate' },
               { key: 'wins', label: 'Wins' },
               { key: 'totalTaps', label: 'Taps' },
@@ -93,8 +122,12 @@ export function LeaderboardSection({
           </div>
           <div className="flex items-center gap-6 font-mono tabular-nums text-sm">
             <div>
+              <span className="block text-[11px] font-sans text-[#64748B]">Score</span>
+              <span className="font-semibold text-[#047857]">{topCountry.rating.toFixed(1)}</span>
+            </div>
+            <div>
               <span className="block text-[11px] font-sans text-[#64748B]">Win Rate</span>
-              <span className="font-semibold text-[#047857]">{topCountry.winRate.toFixed(1)}%</span>
+              <span className="font-semibold text-[#0F172A]">{topCountry.winRate.toFixed(1)}%</span>
             </div>
             <div>
               <span className="block text-[11px] font-sans text-[#64748B]">Record</span>
@@ -112,21 +145,22 @@ export function LeaderboardSection({
 
       {/* Table */}
       <div className="mt-5 overflow-x-auto rounded-xl border border-[#DCE2E8] bg-white">
-        <table className="w-full text-left border-collapse min-w-[540px]">
+        <table className="w-full text-left border-collapse min-w-[600px]">
           <thead>
             <tr className="border-b border-[#DCE2E8] bg-[#F8FAFC] text-xs font-medium text-[#475569]">
               <th className="py-3 pl-5 pr-3 w-16">Rank</th>
               <th className="py-3 px-3">Country</th>
+              <th className="py-3 px-3 text-right">Score</th>
+              <th className="py-3 px-3 text-right">Win Rate</th>
               <th className="py-3 px-3 text-right">Wins</th>
               <th className="py-3 px-3 text-right">Losses</th>
-              <th className="py-3 px-3 text-right">Win Rate</th>
               <th className="py-3 pl-3 pr-5 text-right">Total Taps</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#EEF2F6] text-sm">
             {sortedEntries.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-10 text-center text-sm text-[#64748B]">
+                <td colSpan={7} className="py-10 text-center text-sm text-[#64748B]">
                   No players recorded yet. Start a 1v1 match to place your country on the board.
                 </td>
               </tr>
@@ -160,11 +194,12 @@ export function LeaderboardSection({
                         )}
                       </div>
                     </td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[#0F172A]">
-                      {row.wins}
-                    </td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[#475569]">
-                      {row.losses}
+                    <td
+                      className={`py-3.5 px-3 text-right font-mono tabular-nums ${
+                        sortBy === 'rating' ? 'font-semibold text-[#047857]' : 'text-[#334155]'
+                      }`}
+                    >
+                      {row.matches > 0 ? row.displayRating.toFixed(1) : '—'}
                     </td>
                     <td
                       className={`py-3.5 px-3 text-right font-mono tabular-nums ${
@@ -173,7 +208,21 @@ export function LeaderboardSection({
                     >
                       {row.matches > 0 ? `${row.winRate.toFixed(1)}%` : '—'}
                     </td>
-                    <td className="py-3.5 pl-3 pr-5 text-right font-mono tabular-nums text-[#334155]">
+                    <td
+                      className={`py-3.5 px-3 text-right font-mono tabular-nums ${
+                        sortBy === 'wins' ? 'font-semibold text-[#0F172A]' : 'text-[#334155]'
+                      }`}
+                    >
+                      {row.wins}
+                    </td>
+                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[#475569]">
+                      {row.losses}
+                    </td>
+                    <td
+                      className={`py-3.5 pl-3 pr-5 text-right font-mono tabular-nums ${
+                        sortBy === 'totalTaps' ? 'font-semibold text-[#0F172A]' : 'text-[#334155]'
+                      }`}
+                    >
                       {row.totalTaps.toLocaleString()}
                     </td>
                   </tr>
