@@ -3,27 +3,23 @@ import { Crown } from 'lucide-react';
 import type { LeaderboardEntry } from '../../shared/game';
 import { FlagSvg } from './FlagSvg';
 
-type SortKey = 'wins' | 'winRate' | 'onlinePlayers' | 'totalTaps';
+type SortKey = 'wins' | 'winRate' | 'totalTaps';
 
 interface LeaderboardSectionProps {
   entries: LeaderboardEntry[];
   userCountryCode: string;
-  totalOnline: number;
 }
 
 export function LeaderboardSection({
   entries,
   userCountryCode,
-  totalOnline,
 }: LeaderboardSectionProps) {
   const [sortBy, setSortBy] = useState<SortKey>('wins');
 
   const sortedEntries = useMemo(() => {
     const copy = [...entries];
     copy.sort((a, b) => {
-      if (sortBy === 'onlinePlayers') {
-        if (b.onlinePlayers !== a.onlinePlayers) return b.onlinePlayers - a.onlinePlayers;
-      } else if (sortBy === 'winRate') {
+      if (sortBy === 'winRate') {
         if (b.winRate !== a.winRate) return b.winRate - a.winRate;
       } else if (sortBy === 'totalTaps') {
         if (b.totalTaps !== a.totalTaps) return b.totalTaps - a.totalTaps;
@@ -51,7 +47,7 @@ export function LeaderboardSection({
             Country Leaderboard
           </h2>
           <p className="mt-1 text-sm text-[#475569]">
-            Live global standings · {totalOnline} online now
+            Live global standings
           </p>
         </div>
 
@@ -65,7 +61,6 @@ export function LeaderboardSection({
             [
               { key: 'wins', label: 'Wins' },
               { key: 'winRate', label: 'Win Rate' },
-              { key: 'onlinePlayers', label: 'Online' },
               { key: 'totalTaps', label: 'Taps' },
             ] as const
           ).map((tab) => (
@@ -117,12 +112,11 @@ export function LeaderboardSection({
 
       {/* Table */}
       <div className="mt-5 overflow-x-auto rounded-xl border border-[#DCE2E8] bg-white">
-        <table className="w-full text-left border-collapse min-w-[600px]">
+        <table className="w-full text-left border-collapse min-w-[540px]">
           <thead>
             <tr className="border-b border-[#DCE2E8] bg-[#F8FAFC] text-xs font-medium text-[#475569]">
               <th className="py-3 pl-5 pr-3 w-16">Rank</th>
               <th className="py-3 px-3">Country</th>
-              <th className="py-3 px-3 text-right">Online</th>
               <th className="py-3 px-3 text-right">Wins</th>
               <th className="py-3 px-3 text-right">Losses</th>
               <th className="py-3 px-3 text-right">Win Rate</th>
@@ -132,7 +126,7 @@ export function LeaderboardSection({
           <tbody className="divide-y divide-[#EEF2F6] text-sm">
             {sortedEntries.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-sm text-[#64748B]">
+                <td colSpan={6} className="py-10 text-center text-sm text-[#64748B]">
                   No players recorded yet. Start a 1v1 match to place your country on the board.
                 </td>
               </tr>
@@ -165,9 +159,6 @@ export function LeaderboardSection({
                           </span>
                         )}
                       </div>
-                    </td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[#334155]">
-                      {row.onlinePlayers}
                     </td>
                     <td className="py-3.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A]">
                       {row.wins}

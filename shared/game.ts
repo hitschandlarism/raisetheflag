@@ -3,6 +3,8 @@ export interface CountryInfo {
   name: string;
 }
 
+export const MIN_TARGET_TAPS = 35;
+export const MAX_TARGET_TAPS = 60;
 export const TAPS_TO_WIN = 50;
 export const COUNTDOWN_MS = 3000;
 export const MAX_MATCH_DURATION_MS = 120_000;
@@ -142,6 +144,7 @@ export interface MatchPlayerSnapshot {
   countryName: string;
   taps: number;
   tps: number;
+  isBot?: boolean;
 }
 
 export type MatchPhase = 'countdown' | 'racing' | 'finished';
@@ -225,9 +228,9 @@ export type ServerMessage =
 export type ClientMessage =
   | {
       type: 'set_profile';
-      countryCode?: string;
       playerName?: string;
       timeZone?: string;
+      browserLanguages?: string[];
     }
   | {
       type: 'find_match';

@@ -6,11 +6,13 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  COUNTRIES,
   COUNTDOWN_MS,
   MAX_MATCH_DURATION_MS,
   MAX_TAPS_PER_SECOND,
+  MAX_TARGET_TAPS,
   MIN_TAP_INTERVAL_MS,
-  TAPS_TO_WIN,
+  MIN_TARGET_TAPS,
   getCountryName,
   sanitizeCountryCode,
   sanitizePlayerName,
@@ -20,7 +22,11 @@ import {
   type MatchRecord,
   type ServerMessage,
 } from './shared/game.js';
-import { detectCountryFromRequest, detectCountryFromTimeZone } from './server/geo.js';
+import {
+  detectCountryFromBrowserLanguages,
+  detectCountryFromRequest,
+  detectCountryFromTimeZone,
+} from './server/geo.js';
 import { DownloadablesAuth } from './server/downloadAuth.js';
 import { NotepadStore } from './server/notepadStore.js';
 
@@ -29,6 +35,10 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 const IS_PROD = process.env.NODE_ENV === 'production';
+const BOT_FALLBACK_WAIT_MS = Math.min(
+  15_000,
+  Math.max(500, Number.parseInt(process.env.BOT_FALLBACK_WAIT_MS || '2500', 10) || 2500),
+);
 
 interface PlayerSession {
   id: string;
@@ -43,7 +53,15 @@ interface PlayerSession {
   currentMatchId: string | null;
   queuedAt: number | null;
   roomCode: string | null;
+  botFallbackTimer: NodeJS.Timeout | null;
   lastMessageAt: number;
+}
+
+interface BotProfile {
+  baseCps: number;
+  adaptWeight: number;
+  jitterRatio: number;
+  varianceBias: number;
 }
 
 interface MatchParticipant {
@@ -53,6 +71,8 @@ interface MatchParticipant {
   taps: number;
   lastTapAt: number;
   tapTimestamps: number[];
+  isBot?: boolean;
+  botProfile?: BotProfile;
 }
 
 interface LiveMatch {
@@ -71,6 +91,7 @@ interface LiveMatch {
   countdownTimer: NodeJS.Timeout | null;
   timeoutTimer: NodeJS.Timeout | null;
   broadcastTimer: NodeJS.Timeout | null;
+  botTimer: NodeJS.Timeout | null;
   recorded: boolean;
 }
 
@@ -197,6 +218,7 @@ function buildSnapshotForPlayer(match: LiveMatch, viewerId: string, now: number)
       countryName: getCountryName(selfPart.countryCode),
       taps: selfPart.taps,
       tps: computeTps(selfPart.tapTimestamps, now),
+      ...(selfPart.isBot ? { isBot: true } : {}),
     },
     opponent: {
       id: oppPart.playerId,
@@ -205,6 +227,7 @@ function buildSnapshotForPlayer(match: LiveMatch, viewerId: string, now: number)
       countryName: getCountryName(oppPart.countryCode),
       taps: oppPart.taps,
       tps: computeTps(oppPart.tapTimestamps, now),
+      ...(oppPart.isBot ? { isBot: true } : {}),
     },
     winnerId: match.winnerId,
     winnerCountryCode: match.winnerCountryCode,
@@ -255,6 +278,10 @@ function clearMatchTimers(match: LiveMatch): void {
   if (match.broadcastTimer) {
     clearTimeout(match.broadcastTimer);
     match.broadcastTimer = null;
+  }
+  if (match.botTimer) {
+    clearTimeout(match.botTimer);
+    match.botTimer = null;
   }
 }
 
@@ -317,11 +344,21 @@ function finishMatch(
   }, 30_000);
 }
 
+function clearBotFallbackTimer(player: PlayerSession): void {
+  if (player.botFallbackTimer) {
+    clearTimeout(player.botFallbackTimer);
+    player.botFallbackTimer = null;
+  }
+}
+
 function removeFromQueue(playerId: string): boolean {
+  const player = players.get(playerId);
+  if (player) {
+    clearBotFallbackTimer(player);
+  }
   const idx = queue.indexOf(playerId);
   if (idx === -1) return false;
   queue.splice(idx, 1);
-  const player = players.get(playerId);
   if (player) {
     player.queuedAt = null;
     player.roomCode = null;
@@ -335,6 +372,103 @@ function sanitizeRoomCode(input: unknown): string | null {
   return cleaned.length >= 3 ? cleaned : null;
 }
 
+function pickRandomForeignCountry(excludedCode: string): string {
+  const pool = COUNTRIES.filter((c) => c.code !== excludedCode);
+  if (pool.length === 0) return 'US';
+  return pool[crypto.randomInt(0, pool.length)].code;
+}
+
+function createRandomBotProfile(): BotProfile {
+  return {
+    baseCps: 4.5 + Math.random() * 4.7, // 4.5 - 9.2 taps/sec randomized baseline
+    adaptWeight: 0.3 + Math.random() * 0.4, // 30% - 70% adaptive matching to player speed
+    jitterRatio: 0.16 + Math.random() * 0.16, // human-like timing variation
+    varianceBias: -0.6 + Math.random() * 1.4, // close, unpredictable races
+  };
+}
+
+function scheduleNextBotTap(match: LiveMatch): void {
+  if (match.phase !== 'racing') return;
+  const bot = match.p1.isBot ? match.p1 : match.p2.isBot ? match.p2 : null;
+  const human = match.p1.isBot ? match.p2 : match.p1;
+  if (!bot || !bot.botProfile) return;
+
+  const now = Date.now();
+  const profile = bot.botProfile;
+  const humanTps = computeTps(human.tapTimestamps, now);
+
+  let targetCps = profile.baseCps + profile.varianceBias;
+  if (human.taps >= 2 && humanTps > 0.5) {
+    targetCps =
+      profile.baseCps * (1 - profile.adaptWeight) +
+      humanTps * profile.adaptWeight +
+      profile.varianceBias;
+  }
+  targetCps = Math.min(13.5, Math.max(3.2, targetCps));
+
+  const baseDelay = 1000 / targetCps;
+  const jitter = 1 + (Math.random() * 2 - 1) * profile.jitterRatio;
+  let delayMs = baseDelay * jitter;
+
+  // Occasional small stumble or micro-burst for realistic pacing.
+  const roll = Math.random();
+  if (roll < 0.08) {
+    delayMs += 90 + Math.random() * 110;
+  } else if (roll > 0.92) {
+    delayMs *= 0.72;
+  }
+
+  delayMs = Math.min(360, Math.max(65, Math.round(delayMs)));
+
+  match.botTimer = setTimeout(() => {
+    match.botTimer = null;
+    if (match.phase !== 'racing') return;
+    const tapNow = Date.now();
+    bot.lastTapAt = tapNow;
+    bot.tapTimestamps.push(tapNow);
+    bot.taps = Math.min(match.targetTaps, bot.taps + 1);
+
+    if (bot.taps >= match.targetTaps) {
+      finishMatch(match, bot, 'summit');
+      return;
+    }
+
+    scheduleMatchBroadcast(match);
+    scheduleNextBotTap(match);
+  }, delayMs);
+}
+
+function startMatchLifecycle(match: LiveMatch): void {
+  matches.set(match.id, match);
+  emitMatchState(match, 'match_found');
+  scheduleStatsBroadcast();
+
+  match.countdownTimer = setTimeout(() => {
+    match.countdownTimer = null;
+    if (match.phase !== 'countdown') return;
+    match.phase = 'racing';
+    match.startedAt = Date.now();
+    emitMatchState(match, 'match_state');
+
+    if (match.p1.isBot || match.p2.isBot) {
+      scheduleNextBotTap(match);
+    }
+
+    match.timeoutTimer = setTimeout(() => {
+      match.timeoutTimer = null;
+      if (match.phase !== 'racing') return;
+      let winner: MatchParticipant | null = null;
+      if (match.p1.taps > match.p2.taps) winner = match.p1;
+      else if (match.p2.taps > match.p1.taps) winner = match.p2;
+      finishMatch(match, winner, 'timeout');
+    }, MAX_MATCH_DURATION_MS);
+  }, COUNTDOWN_MS);
+}
+
+function randomTargetTaps(): number {
+  return crypto.randomInt(MIN_TARGET_TAPS, MAX_TARGET_TAPS + 1);
+}
+
 function createCrossCountryMatch(p1: PlayerSession, p2: PlayerSession): LiveMatch {
   const now = Date.now();
   const matchId = `M-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
@@ -343,7 +477,7 @@ function createCrossCountryMatch(p1: PlayerSession, p2: PlayerSession): LiveMatc
   const match: LiveMatch = {
     id: matchId,
     phase: 'countdown',
-    targetTaps: TAPS_TO_WIN,
+    targetTaps: randomTargetTaps(),
     createdAt: now,
     startsAt,
     startedAt: null,
@@ -370,57 +504,76 @@ function createCrossCountryMatch(p1: PlayerSession, p2: PlayerSession): LiveMatc
     countdownTimer: null,
     timeoutTimer: null,
     broadcastTimer: null,
+    botTimer: null,
     recorded: false,
   };
 
+  clearBotFallbackTimer(p1);
+  clearBotFallbackTimer(p2);
   p1.currentMatchId = match.id;
   p2.currentMatchId = match.id;
   p1.queuedAt = null;
   p2.queuedAt = null;
   p1.roomCode = null;
   p2.roomCode = null;
-  matches.set(match.id, match);
 
-  emitMatchState(match, 'match_found');
-  scheduleStatsBroadcast();
-
-  match.countdownTimer = setTimeout(() => {
-    match.countdownTimer = null;
-    if (match.phase !== 'countdown') return;
-    match.phase = 'racing';
-    match.startedAt = Date.now();
-    emitMatchState(match, 'match_state');
-
-    match.timeoutTimer = setTimeout(() => {
-      match.timeoutTimer = null;
-      if (match.phase !== 'racing') return;
-      let winner: MatchParticipant | null = null;
-      if (match.p1.taps > match.p2.taps) winner = match.p1;
-      else if (match.p2.taps > match.p1.taps) winner = match.p2;
-      finishMatch(match, winner, 'timeout');
-    }, MAX_MATCH_DURATION_MS);
-  }, COUNTDOWN_MS);
-
+  startMatchLifecycle(match);
   return match;
 }
 
-function tryMatchmake(requester: PlayerSession, roomCode: string | null): void {
-  if (requester.currentMatchId) {
-    const existing = matches.get(requester.currentMatchId);
-    if (existing && existing.phase !== 'finished') {
-      sendJson(requester.ws, {
-        type: 'match_state',
-        match: buildSnapshotForPlayer(existing, requester.id, Date.now()),
-      });
-      return;
-    }
-    requester.currentMatchId = null;
-  }
+function createCrossCountryBotMatch(human: PlayerSession): LiveMatch {
+  const now = Date.now();
+  const matchId = `M-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const startsAt = now + COUNTDOWN_MS;
+  const botCountry = pickRandomForeignCountry(human.countryCode);
+  const botNum = crypto.randomInt(10, 99);
 
-  removeFromQueue(requester.id);
+  const match: LiveMatch = {
+    id: matchId,
+    phase: 'countdown',
+    targetTaps: randomTargetTaps(),
+    createdAt: now,
+    startsAt,
+    startedAt: null,
+    endedAt: null,
+    p1: {
+      playerId: human.id,
+      name: human.name,
+      countryCode: human.countryCode,
+      taps: 0,
+      lastTapAt: 0,
+      tapTimestamps: [],
+    },
+    p2: {
+      playerId: `BOT-${crypto.randomBytes(3).toString('hex')}`,
+      name: `Computer ${botNum}`,
+      countryCode: botCountry,
+      taps: 0,
+      lastTapAt: 0,
+      tapTimestamps: [],
+      isBot: true,
+      botProfile: createRandomBotProfile(),
+    },
+    winnerId: null,
+    winnerCountryCode: null,
+    reason: null,
+    countdownTimer: null,
+    timeoutTimer: null,
+    broadcastTimer: null,
+    botTimer: null,
+    recorded: false,
+  };
 
-  let matchedIndex = -1;
+  clearBotFallbackTimer(human);
+  human.currentMatchId = match.id;
+  human.queuedAt = null;
+  human.roomCode = null;
 
+  startMatchLifecycle(match);
+  return match;
+}
+
+function findRealForeignOpponentIndex(requester: PlayerSession, roomCode: string | null): number {
   for (let i = 0; i < queue.length; i += 1) {
     const candidateId = queue[i];
     if (candidateId === requester.id) continue;
@@ -439,10 +592,28 @@ function tryMatchmake(requester: PlayerSession, roomCode: string | null): void {
       if (candidate.roomCode !== roomCode) continue;
     }
 
-    matchedIndex = i;
-    break;
+    return i;
+  }
+  return -1;
+}
+
+function tryMatchmake(requester: PlayerSession, roomCode: string | null): void {
+  if (requester.currentMatchId) {
+    const existing = matches.get(requester.currentMatchId);
+    if (existing && existing.phase !== 'finished') {
+      sendJson(requester.ws, {
+        type: 'match_state',
+        match: buildSnapshotForPlayer(existing, requester.id, Date.now()),
+      });
+      return;
+    }
+    requester.currentMatchId = null;
   }
 
+  removeFromQueue(requester.id);
+
+  // Always prefer pairing with a real human opponent from another country first.
+  const matchedIndex = findRealForeignOpponentIndex(requester, roomCode);
   if (matchedIndex !== -1) {
     const [candidateId] = queue.splice(matchedIndex, 1);
     const opponent = players.get(candidateId);
@@ -456,6 +627,35 @@ function tryMatchmake(requester: PlayerSession, roomCode: string | null): void {
   requester.roomCode = roomCode;
   queue.push(requester.id);
 
+  // In the global queue, wait briefly so real foreign players pair first, then fall back to a computer opponent from another country.
+  if (!roomCode) {
+    requester.botFallbackTimer = setTimeout(() => {
+      requester.botFallbackTimer = null;
+      if (
+        requester.ws.readyState !== WebSocket.OPEN ||
+        requester.currentMatchId ||
+        requester.queuedAt === null
+      ) {
+        return;
+      }
+
+      // Final check: always take a real foreign player if one is waiting now.
+      const lateMatchIdx = findRealForeignOpponentIndex(requester, null);
+      if (lateMatchIdx !== -1) {
+        const [oppId] = queue.splice(lateMatchIdx, 1);
+        const opp = players.get(oppId);
+        removeFromQueue(requester.id);
+        if (opp && opp.ws.readyState === WebSocket.OPEN && !opp.currentMatchId) {
+          createCrossCountryMatch(opp, requester);
+          return;
+        }
+      }
+
+      removeFromQueue(requester.id);
+      createCrossCountryBotMatch(requester);
+    }, BOT_FALLBACK_WAIT_MS);
+  }
+
   sendJson(requester.ws, {
     type: 'queue_joined',
     position: queue.length,
@@ -463,7 +663,7 @@ function tryMatchmake(requester: PlayerSession, roomCode: string | null): void {
     countryCode: requester.countryCode,
     message: roomCode
       ? `Waiting in room ${roomCode} for an opponent from another country...`
-      : `Searching for a live opponent outside ${getCountryName(requester.countryCode)}...`,
+      : `Searching for a live opponent outside ${getCountryName(requester.countryCode)} (computer opponent joins if none available)...`,
   });
 
   scheduleStatsBroadcast();
@@ -714,6 +914,7 @@ async function startServer(): Promise<void> {
       currentMatchId: null,
       queuedAt: null,
       roomCode: null,
+      botFallbackTimer: null,
       lastMessageAt: 0,
     };
 
@@ -763,24 +964,23 @@ async function startServer(): Promise<void> {
             }
           }
 
-          if (typeof msg.countryCode === 'string') {
-            const nextCode = sanitizeCountryCode(msg.countryCode);
-            if (nextCode && nextCode !== session.countryCode) {
-              session.countryCode = nextCode;
-              session.hasCustomCountry = true;
-              changed = true;
-            }
-          } else if (
-            !session.hasCustomCountry &&
-            session.detectedSource !== 'header' &&
-            typeof msg.timeZone === 'string'
-          ) {
-            const tzCountry = detectCountryFromTimeZone(msg.timeZone);
-            if (tzCountry && tzCountry !== session.countryCode) {
-              session.countryCode = tzCountry;
-              session.detectedCountryCode = tzCountry;
-              session.detectedSource = 'timezone';
-              changed = true;
+          if (session.detectedSource !== 'header') {
+            const langCountry = detectCountryFromBrowserLanguages(msg.browserLanguages);
+            if (langCountry) {
+              if (langCountry !== session.countryCode || session.detectedSource !== 'language') {
+                session.countryCode = langCountry;
+                session.detectedCountryCode = langCountry;
+                session.detectedSource = 'language';
+                changed = true;
+              }
+            } else if (session.detectedSource !== 'language' && typeof msg.timeZone === 'string') {
+              const tzCountry = detectCountryFromTimeZone(msg.timeZone);
+              if (tzCountry && tzCountry !== session.countryCode) {
+                session.countryCode = tzCountry;
+                session.detectedCountryCode = tzCountry;
+                session.detectedSource = 'timezone';
+                changed = true;
+              }
             }
           }
 
@@ -790,7 +990,11 @@ async function startServer(): Promise<void> {
               countryCode: session.countryCode,
               playerName: session.name,
             });
-            scheduleStatsBroadcast();
+            if (session.queuedAt !== null && !session.currentMatchId) {
+              tryMatchmake(session, session.roomCode);
+            } else {
+              scheduleStatsBroadcast();
+            }
           }
           break;
         }

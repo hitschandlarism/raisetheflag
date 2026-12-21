@@ -128,6 +128,34 @@ function getHeaderString(req: IncomingMessage, name: string): string | null {
   return null;
 }
 
+function detectCountryFromTokens(tokens: string[]): string | null {
+  for (const token of tokens) {
+    const parts = token.split(/[-_]/);
+    if (parts.length >= 2) {
+      const region = sanitizeCountryCode(parts[1]);
+      if (region) return region;
+    }
+  }
+  for (const token of tokens) {
+    const lang = token.split(/[-_]/)[0]?.toLowerCase();
+    if (lang && LANG_ONLY_FALLBACK[lang] && COUNTRIES_BY_CODE.has(LANG_ONLY_FALLBACK[lang])) {
+      return LANG_ONLY_FALLBACK[lang];
+    }
+  }
+  return null;
+}
+
+export function detectCountryFromBrowserLanguages(langs: unknown): string | null {
+  if (!Array.isArray(langs)) return null;
+  const tokens = langs
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  if (tokens.length === 0) return null;
+  return detectCountryFromTokens(tokens);
+}
+
 export function detectCountryFromRequest(req: IncomingMessage): DetectedCountry {
   const geoHeaders = [
     'cf-ipcountry',
@@ -148,19 +176,8 @@ export function detectCountryFromRequest(req: IncomingMessage): DetectedCountry 
   const acceptLang = getHeaderString(req, 'accept-language');
   if (acceptLang) {
     const tokens = acceptLang.split(',').map((part) => part.split(';')[0]?.trim()).filter(Boolean);
-    for (const token of tokens) {
-      const parts = token.split('-');
-      if (parts.length >= 2) {
-        const region = sanitizeCountryCode(parts[1]);
-        if (region) return { code: region, source: 'language' };
-      }
-    }
-    for (const token of tokens) {
-      const lang = token.split('-')[0]?.toLowerCase();
-      if (lang && LANG_ONLY_FALLBACK[lang] && COUNTRIES_BY_CODE.has(LANG_ONLY_FALLBACK[lang])) {
-        return { code: LANG_ONLY_FALLBACK[lang], source: 'language' };
-      }
-    }
+    const detected = detectCountryFromTokens(tokens);
+    if (detected) return { code: detected, source: 'language' };
   }
 
   return { code: 'US', source: 'default' };
